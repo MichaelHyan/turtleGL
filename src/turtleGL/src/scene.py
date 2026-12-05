@@ -262,7 +262,7 @@ class scene():
             return [avg_x, avg_y, avg_z]
         diatance = []
         for i in self.line:
-            dis = -avg(i[0])[0]+avg(i[0])[1]-avg(i[0])[2]
+            dis = -0.35355339059327373*avg(i[0])[0]+avg(i[0])[1]-0.35355339059327373*avg(i[0])[2]
             diatance.append(dis)
         self.line = [x for _, x in sorted(zip(diatance, self.line), reverse=True)]
         return self.line
@@ -283,7 +283,7 @@ class scene():
             return [avg_x, avg_y, avg_z]
         diatance = []
         for i in self.face:
-            dis = -avg(i[0])[0]+avg(i[0])[1]-avg(i[0])[2]
+            dis = -0.35355339059327373*avg(i[0])[0]+avg(i[0])[1]-0.35355339059327373*avg(i[0])[2]
             diatance.append(dis)
         self.face = [x for _, x in sorted(zip(diatance, self.face), reverse=True)]
         return self.face
@@ -381,7 +381,7 @@ class scene():
             fl.append(i)
         diatance = []
         for i in fl:
-            dis = -avg(i[0])[0]+avg(i[0])[1]-avg(i[0])[2]
+            dis = -0.35355339059327373*avg(i[0])[0]+avg(i[0])[1]-0.35355339059327373*avg(i[0])[2]
             diatance.append(dis)
         fl = [x for _, x in sorted(zip(diatance, fl), reverse=True)]
         return fl

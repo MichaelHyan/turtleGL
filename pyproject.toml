@@ -1,25 +1,26 @@
 [build-system]
-requires = ["setuptools>=61.0", "wheel"]
+requires = ["setuptools>=77.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "TurtleGL-3d"
-version = "1.4.1"
+version = "1.5.0"
 authors = [
     {name = "Han Yan", email = "3367461801@qq.com"}
 ]
 description = "A 3D grafics library based on turtle"
 readme = "README.md"
-license = {file = "LICENSE"}
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.8"
 classifiers = [
     "Programming Language :: Python :: 3",
-    "License :: OSI Approved :: MIT License",
-    "Operating System :: OS Independent"
+    "Operating System :: OS Independent",
 ]
 dependencies = [
     "numpy>=1.24.4",
-    "opencv-python>=4.12.0"
+    "opencv-python>=4.12.0",
+    "Pillow>=9.0.0",
 ]
 
 [project.urls]
@@ -27,3 +28,11 @@ Homepage = "https://github.com/MichaelHyan/turtleGL"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+# 只随包分发模型与贴图；视频等其他演示素材不进包
+turtleGL = [
+    "example/*.obj",
+    "example/*/*.obj",
+    "example/*/*.png",
+]

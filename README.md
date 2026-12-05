@@ -19,6 +19,10 @@ An object-oriented, intuitive Python 3D graphics library based on the turtle lib
 - 🎬 **Image & Video Export** — OpenCV-based image export and video compositing.
 - 🔄 **Transform** — Spatial transformations: rotation, translation, scaling, etc.
 - 📊 **Depth Sorting** — Depth sorting algorithms for different projection modes.
+- ⚡ **Ray-Traced Raster** — vectorized reverse ray-tracing backend with hard shadows; the legacy per-dot path is kept internal.
+- 🌌 **Force Field & Relativity** — local light speed `c=c0/n(x)`, optical path time, Doppler / aberration / gravitational shift.
+- ✂️ **Visibility Culling** — bulk back-face and frustum culling for non-raster drawing.
+- 🧮 **Vectorized Projection** — cached camera matrix and batch `project_many`.
 
 ---
 
@@ -447,18 +451,86 @@ get_value(point1, point2, point3)  # Compute combined shading value for a triang
 
 ---
 
-## 🧪 Experimental: Rasterization
+## 🖥️ Raster Rendering (Reverse Ray Tracing)
 
-Raster algorithm is experimental and not yet stable.
+The raster path is a vectorized reverse ray tracer. It no longer walks the turtle per pixel and does not require `scene.sort_*`; occlusion is resolved by ray–triangle intersection.
 
 ```python
-scene.triangulation()             # Triangulate faces (raster mode only supports triangles)
-camera.grating_size = [500, 400]  # Set rendering area size
-camera.show_grating_limit()       # Show rendering area border
-camera.grating(face, ray)         # Execute raster calculation
+camera.image_size = [480, 360]
+camera.rend = 1               # 0 material / 1 lighting + hard shadow / 2 normals
+camera.tile = 32              # tile size (speed vs memory)
+camera.ambient = 0.18        # ambient floor
+camera.grating(scene.face, ray)       # draw into the turtle canvas
+camera.grating_cv2(scene.face, ray)   # draw into camera.image (OpenCV)
 ```
 
-In rendering mode `rend=1`, raster mode uses the `ray` lighting object to compute light paths and shadows.
+`grating` / `grating_cv2` accept optional positional or keyword arguments:
+
+| Position | Keyword | Default | Meaning |
+|----------|---------|---------|---------|
+| 0 | `face` / `sce` | — | triangular face data |
+| 1 | `ray` / `ray_object` | empty ray | light sources |
+| 2 | `field` | `camera.field` | force field |
+| 3 | `position` | unchanged | temporary camera position |
+
+The same variable-argument convention applies to `draw_from_scene` / `draw_from_scene_cv2`.
+
+## 🌌 Force Field & Special Relativity
+
+`force_field` defines a spatially varying index of refraction `n(x)`, so the local light speed is `c(x)=c0/n(x)`. It drives the gravitational/refractive shift `g=n_obs/n_emit`, the special-relativistic Doppler and aberration, and surface brightness `I ∝ g^3`.
+
+```python
+ff = turtleGL.force_field(c0=1.0)
+ff.add_sphere([0, 0, 0], 260, n_in=2.2, k=0.8)
+ff.add_gradient([0, 0, -300], [0, 0, 1], n0=1.0, dn=0.003)
+ff.add_plane([0, 0, 0], [0, 0, 1], n_in=1.5)
+
+ff.relativity = True       # master switch
+ff.doppler = True          # Doppler blue / red shift
+ff.aberration = True       # relativistic aberration
+ff.gravity_shift = True    # g = n_obs / n_emit
+ff.intensity_shift = True  # surface brightness ~ g^3
+
+camera.field = ff
+camera.velocity = [0, 0, 0.6]      # camera speed as a fraction of c (turtle coords)
+camera.grating(scene.face, ray, ff)
+```
+
+### Force Field Object
+
+| Attribute | Default | Meaning |
+|-----------|---------|---------|
+| `c0` | `1.0` | global light-speed constant |
+| `enabled` | `True` | enable / disable the field |
+| `relativity` | `True` | master relativity switch |
+| `doppler` | `True` | special-relativistic Doppler |
+| `aberration` | `False` | relativistic aberration |
+| `gravity_shift` | `True` | `g = n_obs / n_emit` |
+| `intensity_shift` | `True` | surface brightness `I ∝ g^3` |
+| `bend_geometry` | `False` | bend rays through the index gradient (slow) |
+
+| Method | Meaning |
+|--------|---------|
+| `add_sphere(center, radius, n_in, k)` | Gaussian sphere field |
+| `add_plane(point, normal, n_in)` | half-space step index |
+| `add_gradient(origin, direction, n0, dn)` | linear index gradient |
+| `clear()` | remove all regions |
+| `index(P)` / `speed(P)` | evaluate `n` / `c` at points |
+| `travel_time(p0, p1, samples)` | optical path time `T = ∫ n ds / c0` |
+| `shift(n_obs, n_emit, beta, cos_theta)` | frequency ratio `g` |
+
+## ✂️ Visibility Culling
+
+`draw_from_scene` / `draw_from_scene_cv2` filter invisible elements in bulk before drawing:
+
+```python
+camera.cull = True           # master switch
+camera.cull_backface = True  # drop back-facing faces
+camera.cull_frustum = True   # drop faces / lines entirely off-screen
+camera.cull_margin = 4.0     # off-screen margin in pixels
+```
+
+Batch projection: `camera.project_many(vertices) -> (uv, visible)`.
 
 ---
 
@@ -501,7 +573,9 @@ turtleGL-3d/
         │   ├── scene.py       # Scene object
         │   ├── plot3d.py      # 3D function plot object
         │   ├── ray.py         # Lighting object
-        │   └── volume.py      # Volume calculation object
+        │   ├── volume.py      # Volume calculation object
+        │   ├── force.py       # Force field / relativity
+        │   └── raster.py      # Ray-tracing raster backend
         └── example/
 ```
 
@@ -512,6 +586,27 @@ turtleGL-3d/
 This project is licensed under the Apache License 2.0 — see the [LICENSE](LICENSE) file for details.
 
 ---
+
+## 🧩 Examples
+
+One example per feature, under `src/turtleGL/example/` (copies in the repo root for quick runs):
+
+| File | Feature |
+|------|---------|
+| `turtleGL_focal_example.py` | Perspective projection basics |
+| `turtleGL_cabin_example.py` | Cabinet projection |
+| `turtleGL_anime_example.py` | Rotation animation |
+| `turtleGL_obj_example.py` | OBJ import + animation |
+| `turtleGL_from_file_example.py` | CSV line/face import & export |
+| `turtleGL_plot3D_example.py` | 3D function surface |
+| `turtleGL_volume_example.py` | Volume sampling |
+| `turtleGL_grating_example.py` | Raster (reverse ray tracing) |
+| `turtleGL_force_example.py` | Force field |
+| `turtleGL_relativity_example.py` | Special relativity |
+| `turtleGL_cube_example.py` | Rubik's cube (interaction) |
+| `christmas tree/` | Complex OBJ scene |
+| `texture example/` | Texture mapping |
+| `airplane_game.py` / `racing_game.py` | Playable demos |
 
 ## 🔗 Links
 

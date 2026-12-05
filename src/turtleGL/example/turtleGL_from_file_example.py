@@ -1,11 +1,25 @@
-#示例代码 透视模式 从文件导入
+import os, sys
+def _bootstrap():
+    """优先使用仓库内 turtleGL 源码，避免误用 site-packages 旧版"""
+    d = os.path.dirname(os.path.abspath(__file__))
+    for _ in range(6):
+        for rel in ('turtleGL', os.path.join('src', 'turtleGL')):
+            pkg = os.path.join(d, rel)
+            if os.path.isfile(os.path.join(pkg, '__init__.py')):
+                p = os.path.dirname(pkg)
+                if p not in sys.path:
+                    sys.path.insert(0, p)
+                return
+        d = os.path.dirname(d)
+_bootstrap()
+
+#示例代码 CSV 文件导入导出
 import turtleGL
 #透视模式需先定义相机
 camera = turtleGL.camera('turtleGL from file example')
 camera.camera_position = [-101,-121,131]#相机位置
 camera.camera_direction = [1,1,-1]#相机方向
 camera.camera_focal = 300#焦距
-camera.ray = [1,1,-1]#光照方向
 camera.type = 1#透视模式
 camera.rend = 1#使用光照阴影
 
@@ -46,7 +60,7 @@ scene.sort_face_avg(camera.camera_position)#仅面
 scene.sort_all_avg(camera.camera_position)#全部整理，直接返回结构化数据，不修改对象
 
 ray = turtleGL.ray()
-ray.add_sunlight([1,1,-1])
+ray.add_sunlight([1, 1.2, -0.85], 2.5)   # 相机侧平行光，亮度 2.5 补偿 get_value 的 -1 基值   # 光源位于相机侧
 
 #绘制 包含边线
 camera.draw_from_scene(scene.sort_all_avg(camera.camera_position),ray)

@@ -18,3 +18,5 @@ from .src.scene import scene
 from .src.plot3d import plot3d
 from .src.volume import volume
 from .src.ray import ray
+from .src.force import force_field
+from .src.raster import tracer

@@ -1,5 +1,7 @@
 LICENSE
+MANIFEST.in
 README.md
+README_zh.md
 pyproject.toml
 setup.py
 src/TurtleGL_3d.egg-info/PKG-INFO
@@ -9,21 +11,34 @@ src/TurtleGL_3d.egg-info/requires.txt
 src/TurtleGL_3d.egg-info/top_level.txt
 src/turtleGL/__init__.py
 src/turtleGL/example/airplane_game.py
+src/turtleGL/example/monkey.obj
 src/turtleGL/example/racing_game.py
+src/turtleGL/example/test.obj
 src/turtleGL/example/turtleGL_anime_example.py
 src/turtleGL/example/turtleGL_cabin_example.py
 src/turtleGL/example/turtleGL_cube_example.py
 src/turtleGL/example/turtleGL_focal_example.py
+src/turtleGL/example/turtleGL_force_example.py
 src/turtleGL/example/turtleGL_from_file_example.py
 src/turtleGL/example/turtleGL_grating_example.py
-src/turtleGL/example/turtleGL_light_example.py
 src/turtleGL/example/turtleGL_obj_example.py
 src/turtleGL/example/turtleGL_plot3D_example.py
+src/turtleGL/example/turtleGL_relativity_example.py
 src/turtleGL/example/turtleGL_volume_example.py
+src/turtleGL/example/christmas tree/tree.obj
+src/turtleGL/example/christmas tree/tree1.obj
+src/turtleGL/example/christmas tree/tree2.obj
+src/turtleGL/example/christmas tree/tree3.obj
+src/turtleGL/example/christmas tree/tree4.obj
 src/turtleGL/example/christmas tree/turtleGL_christmas_tree_example.py
+src/turtleGL/example/texture example/grass_bottom.png
+src/turtleGL/example/texture example/grass_side.png
+src/turtleGL/example/texture example/grass_up.png
 src/turtleGL/example/texture example/turtleGL_texture_example.py
 src/turtleGL/src/camera.py
+src/turtleGL/src/force.py
 src/turtleGL/src/plot3d.py
+src/turtleGL/src/raster.py
 src/turtleGL/src/ray.py
 src/turtleGL/src/scene.py
 src/turtleGL/src/volume.py

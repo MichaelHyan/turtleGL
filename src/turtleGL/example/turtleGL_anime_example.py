@@ -1,3 +1,18 @@
+import os, sys
+def _bootstrap():
+    """优先使用仓库内 turtleGL 源码，避免误用 site-packages 旧版"""
+    d = os.path.dirname(os.path.abspath(__file__))
+    for _ in range(6):
+        for rel in ('turtleGL', os.path.join('src', 'turtleGL')):
+            pkg = os.path.join(d, rel)
+            if os.path.isfile(os.path.join(pkg, '__init__.py')):
+                p = os.path.dirname(pkg)
+                if p not in sys.path:
+                    sys.path.insert(0, p)
+                return
+        d = os.path.dirname(d)
+_bootstrap()
+
 #示例代码 透视模式 旋转动画
 import turtleGL
 import math,time

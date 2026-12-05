@@ -5,6 +5,23 @@ class volume():
         self.grid_limit = float('inf')
         self.check = True
         self.allow_edge = True
+        self.show_bar = False
+
+    def bar(self,i,total):
+        """进度条：只在整数百分比变化时刷新，避免刷屏"""
+        if not self.show_bar or total <= 0:
+            return
+        i = min(i, total)
+        pct = int(i * 100 // total)
+        if pct == getattr(self, '_bar_pct', -1) and i < total:
+            return
+        self._bar_pct = pct
+        filled = int(40 * pct / 100)
+        print('\r|%s%s| %3d%%' % ('#' * filled, '-' * (40 - filled), pct),
+              end='', flush=True)
+        if i >= total:
+            print()
+            self._bar_pct = -1
 
     def swap_yz(self,triangles):
         swapped = []
@@ -171,6 +188,8 @@ class volume():
         num_z = int((max_z - min_z) / self.sample_distance) + 1
         inside_points = []
         ray_directions = [[1, 0, 0], [0, 1, 0], [0, 0, 1]]
+        total = max(1, num_x * num_y * num_z)
+        count = 0
         for i in range(num_x):
             x = min_x + i * self.sample_distance
             for j in range(num_y):
@@ -197,6 +216,8 @@ class volume():
                             inside_points.append(point)
                     elif is_inside and not self.check:
                         inside_points.append(point)
+                    count += 1
+                    self.bar(count, total)
         
         result_points = []
         for point in inside_points:

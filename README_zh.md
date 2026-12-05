@@ -20,6 +20,10 @@
 - 🎬 **Image & Video Export** — 基于 OpenCV 的图像导出与视频合成
 - 🔄 **Transform** — 旋转、平移、缩放等空间变换操作
 - 📊 **Depth Sorting** — 针对不同投影模式的深度排序算法
+- ⚡ **反向追踪光栅** — 向量化反向光线追踪后端，支持硬阴影；旧的逐点路径保留为内部实现
+- 🌌 **力场与相对论** — 局部光速 `c=c0/n(x)`、光行时、多普勒 / 光行差 / 引力频移
+- ✂️ **可见性剔除** — 非光栅绘制的批量背面与视锥剔除
+- 🧮 **向量化投影** — 相机矩阵缓存与批量 `project_many`
 
 ---
 
@@ -448,18 +452,86 @@ get_value(point1, point2, point3)  # 计算三角面的综合着色值（返回 
 
 ---
 
-## 🧪 Experimental: Rasterization
+## 🖥️ 光栅渲染（反向光线追踪）
 
-光栅算法为实验性功能，尚不稳定。
+光栅路径是向量化的反向光线追踪后端，不再逐像素召唤乌龟，也不需要 `scene.sort_*`；遮挡由光线-三角形求交解决。
 
 ```python
-scene.triangulation()             # 面三角化（光栅模式仅支持三角面）
-camera.grating_size = [500, 400]  # 设置渲染区尺寸
-camera.show_grating_limit()       # 显示渲染区边缘
-camera.grating(face, ray)         # 执行光栅计算
+camera.image_size = [480, 360]
+camera.rend = 1               # 0 材质 / 1 光照+硬阴影 / 2 法线
+camera.tile = 32              # 分块边长（速度 vs 内存）
+camera.ambient = 0.18        # 环境光底数
+camera.grating(scene.face, ray)       # 画到 turtle 画布
+camera.grating_cv2(scene.face, ray)   # 画到 camera.image（OpenCV）
 ```
 
-在渲染模式 `rend=1` 时，光栅模式使用 `ray` 光照对象计算光线路径和阴影。
+`grating` / `grating_cv2` 支持可选位置或关键字参数：
+
+| 位置 | 关键字 | 默认 | 含义 |
+|------|--------|------|------|
+| 0 | `face` / `sce` | — | 三角面数据 |
+| 1 | `ray` / `ray_object` | 空 ray | 光源 |
+| 2 | `field` | `camera.field` | 力场 |
+| 3 | `position` | 不改 | 临时相机位置 |
+
+`draw_from_scene` / `draw_from_scene_cv2` 采用同样的可变参数约定。
+
+## 🌌 力场与狭义相对论
+
+`force_field` 定义空间变化的折射率 `n(x)`，局部光速 `c(x)=c0/n(x)`，并驱动引力/折射频移 `g=n_obs/n_emit`、狭义相对论多普勒与光行差、以及表面亮度 `I ∝ g^3`。
+
+```python
+ff = turtleGL.force_field(c0=1.0)
+ff.add_sphere([0, 0, 0], 260, n_in=2.2, k=0.8)
+ff.add_gradient([0, 0, -300], [0, 0, 1], n0=1.0, dn=0.003)
+ff.add_plane([0, 0, 0], [0, 0, 1], n_in=1.5)
+
+ff.relativity = True       # 总开关
+ff.doppler = True          # 多普勒蓝/红移
+ff.aberration = True       # 相对论光行差
+ff.gravity_shift = True    # g = n_obs / n_emit
+ff.intensity_shift = True  # 表面亮度 ~ g^3
+
+camera.field = ff
+camera.velocity = [0, 0, 0.6]      # 相机速度（以 c 为单位的比例，turtle 坐标）
+camera.grating(scene.face, ray, ff)
+```
+
+### 力场对象
+
+| 属性 | 默认值 | 说明 |
+|------|--------|------|
+| `c0` | `1.0` | 全局光速常数 |
+| `enabled` | `True` | 启用/禁用场 |
+| `relativity` | `True` | 相对论总开关 |
+| `doppler` | `True` | 狭义相对论多普勒 |
+| `aberration` | `False` | 相对论光行差 |
+| `gravity_shift` | `True` | `g = n_obs / n_emit` |
+| `intensity_shift` | `True` | 表面亮度 `I ∝ g^3` |
+| `bend_geometry` | `False` | 光线在折射率梯度中弯曲（慢） |
+
+| 方法 | 说明 |
+|------|------|
+| `add_sphere(center, radius, n_in, k)` | 高斯球状场 |
+| `add_plane(point, normal, n_in)` | 半空间阶跃折射率 |
+| `add_gradient(origin, direction, n0, dn)` | 线性折射率梯度 |
+| `clear()` | 清空所有区域 |
+| `index(P)` / `speed(P)` | 求某点的 `n` / `c` |
+| `travel_time(p0, p1, samples)` | 光行时 `T = ∫ n ds / c0` |
+| `shift(n_obs, n_emit, beta, cos_theta)` | 频率比 `g` |
+
+## ✂️ 可见性剔除
+
+`draw_from_scene` / `draw_from_scene_cv2` 绘制前先批量剔除不可见元素：
+
+```python
+camera.cull = True           # 总开关
+camera.cull_backface = True  # 背面剔除
+camera.cull_frustum = True   # 视锥/屏幕外剔除
+camera.cull_margin = 4.0     # 屏幕外扩像素
+```
+
+批量投影：`camera.project_many(vertices) -> (uv, visible)`。
 
 ---
 
@@ -502,7 +574,9 @@ turtleGL-3d/
         │   ├── scene.py       # 场景对象
         │   ├── plot3d.py      # 3D 函数图像对象
         │   ├── ray.py         # 光照对象
-        │   └── volume.py      # 体积计算对象
+        │   ├── volume.py      # 体积计算对象
+        │   ├── force.py       # 力场 / 相对论
+        │   └── raster.py      # 反向追踪光栅后端
         └── example/
 ```
 
@@ -513,6 +587,27 @@ turtleGL-3d/
 This project is licensed under the Apache License 2.0 — see the [LICENSE](LICENSE) file for details.
 
 ---
+
+## 🧩 示例
+
+每种功能仅保留一个示例，位于 `src/turtleGL/example/`（仓库根目录有副本，方便直接运行）：
+
+| 文件 | 功能 |
+|------|------|
+| `turtleGL_focal_example.py` | 透视投影基础 |
+| `turtleGL_cabin_example.py` | 斜二侧投影 |
+| `turtleGL_anime_example.py` | 旋转动画 |
+| `turtleGL_obj_example.py` | OBJ 导入 + 动画 |
+| `turtleGL_from_file_example.py` | CSV 线/面导入导出 |
+| `turtleGL_plot3D_example.py` | 3D 函数曲面 |
+| `turtleGL_volume_example.py` | 体积采样 |
+| `turtleGL_grating_example.py` | 光栅（反向光线追踪） |
+| `turtleGL_force_example.py` | 力场 |
+| `turtleGL_relativity_example.py` | 狭义相对论 |
+| `turtleGL_cube_example.py` | 魔方（交互） |
+| `christmas tree/` | 复杂 OBJ 场景 |
+| `texture example/` | 贴图映射 |
+| `airplane_game.py` / `racing_game.py` | 可玩演示 |
 
 ## 🔗 Links
 

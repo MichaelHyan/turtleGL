@@ -1,5 +1,18 @@
 import numpy as np
 import turtle,math,cv2,os
+class _NullRay(object):
+    """空光线对象：无光源时安全降级"""
+    sunlight = []
+    pointlight = []
+    ray = []
+
+    def get_value(self, *a, **k):
+        return 0.0
+
+    def get_ray(self, *a, **k):
+        return []
+
+
 class camera():
     def __init__(self,title = 'turtleGL-3d'):
         self.title = title
@@ -17,6 +30,19 @@ class camera():
         self.grating_length = 1
         self.image_size = [500,400]
         self.image = []
+        # ---- v2 扩展属性 ----
+        self.cull = True
+        self.cull_backface = True
+        self.cull_frustum = True
+        self.cull_margin = 4.0
+        self.field = None
+        self.velocity = [0.0, 0.0, 0.0]
+        self.tile = 24
+        self.ambient = 0.06
+        self.gamma = 1.0
+        self._blit_item = None
+        self._blit_photo = None
+        self._pkey = None
 
         self.show_bar = False
         turtle.title = title
@@ -413,18 +439,29 @@ class camera():
                 except:
                     pass
 
-    def draw_from_scene(self,sce,ray):
-        total = len(sce)
-        j = 0
-        for i in sce:
-            if len(i[0]) == 2:
-                self.drawline(i)
-            elif '#' in i[1]:
-                self.drawface(i,ray)
-            else:
-                self.drawtex(i,ray)
-            j += 1
-            self.bar(j,total)
+    def draw_from_scene(self, *args, **kwargs):
+        """[0]sce [1]ray [2]field [3]position，后两者可省"""
+        sce, ray, field, position = self._parse_draw_args(args, kwargs)
+        if sce is None:
+            return self
+        ray = self._ensure_ray(ray)
+        restore = self._enter_context(field, position)
+        try:
+            sce = self._cull(sce)
+            total = len(sce)
+            j = 0
+            for i in sce:
+                if len(i[0]) == 2:
+                    self.drawline(i)
+                elif '#' in i[1]:
+                    self.drawface(i, ray)
+                else:
+                    self.drawtex(i, ray)
+                j += 1
+                self.bar(j, total)
+        finally:
+            restore()
+        return self
 
     def hex_to_bgr(self,hex_color):
             hex_color = hex_color.lstrip('#')
@@ -509,7 +546,7 @@ class camera():
                 m.append(self.pointcabinet(f[0][i]))
             m = np.array(m,np.int32)
             m *= [1,-1]
-            m += [self.image_size[1]//2,self.image_size[0]//2]
+            m += [self.image_size[0]//2,self.image_size[1]//2]
             cv2.fillPoly(self.image,[m],self.hex_to_bgr(color))
         elif self.type == 2:
             m = []
@@ -518,7 +555,7 @@ class camera():
                 m.append(self.pointisometric(f[0][i]))
             m = np.array(m,np.int32)
             m *= [1,-1]
-            m += [self.image_size[1]//2,self.image_size[0]//2]
+            m += [self.image_size[0]//2,self.image_size[1]//2]
             cv2.fillPoly(self.image,[m],self.hex_to_bgr(color))
         else:
             pass
@@ -580,18 +617,29 @@ class camera():
                 except:
                     pass
 
-    def draw_from_scene_cv2(self,sce,ray):
-        total = len(sce)
-        j = 0
-        for i in sce:
-            if len(i[0]) == 2:
-                self.drawline_cv2(i)
-            elif '#' in i[1]:
-                self.drawface_cv2(i,ray)
-            else:
-                self.drawtex_cv2(i,ray)
-            j += 1
-            self.bar(j,total)
+    def draw_from_scene_cv2(self, *args, **kwargs):
+        """[0]sce [1]ray [2]field [3]position，后两者可省"""
+        sce, ray, field, position = self._parse_draw_args(args, kwargs)
+        if sce is None:
+            return self.image
+        ray = self._ensure_ray(ray)
+        restore = self._enter_context(field, position)
+        try:
+            sce = self._cull(sce)
+            total = len(sce)
+            j = 0
+            for i in sce:
+                if len(i[0]) == 2:
+                    self.drawline_cv2(i)
+                elif '#' in i[1]:
+                    self.drawface_cv2(i, ray)
+                else:
+                    self.drawtex_cv2(i, ray)
+                j += 1
+                self.bar(j, total)
+        finally:
+            restore()
+        return self.image
 
     def imshow(self):
         cv2.imshow(self.title,self.image)
@@ -649,7 +697,7 @@ class camera():
         intersection_point = ray_origin + t * ray_direction
         return True, intersection_point[0], intersection_point[2], intersection_point[1]
 
-    def grating(self,face,ray_object):
+    def _grating_legacy(self, face, ray_object):
         if self.rend == 0:
             total = (self.grating_size[0]//self.grating_length)*(self.grating_size[1]//self.grating_length)
             c = 0
@@ -699,7 +747,7 @@ class camera():
                     c += 1
                     self.bar(c,total)
     
-    def grating_cv2(self,face,ray_object):
+    def _grating_cv2_legacy(self, face, ray_object):
         if self.rend == 0:
             total = (self.grating_size[0]//self.grating_length)*(self.grating_size[1]//self.grating_length)
             c = 0
@@ -821,3 +869,205 @@ class camera():
 
     def update(self):
         turtle.update()
+
+    # ==================================================================
+    #  v2：批量投影 / 可见性剔除 / 可变参数绘制入口 / 光栅新后端
+    # ==================================================================
+    def _project_matrix(self):
+        key = (tuple(self.camera_position), tuple(self.camera_direction),
+               float(self.camera_rotation), float(self.camera_focal), int(self.type))
+        if getattr(self, '_pkey', None) == key:
+            return self._W, self._t, self._R2, self._focal
+        pos = np.array([self.camera_position[0], self.camera_position[2],
+                        self.camera_position[1]], float)
+        d = np.array([self.camera_direction[0], self.camera_direction[2],
+                      self.camera_direction[1]], float)
+        nd = np.linalg.norm(d)
+        d = d / (nd if nd > 1e-12 else 1.0)
+        # up 轴退化兜底
+        up = np.array([0.0, 1.0, 0.0])
+        if abs(float(d @ up)) > 0.999:
+            up = np.array([0.0, 0.0, 1.0])
+            if abs(float(d @ up)) > 0.999:
+                up = np.array([1.0, 0.0, 0.0])
+        xa = np.cross(up, d)
+        nx = np.linalg.norm(xa)
+        xa = xa / (nx if nx > 1e-12 else 1.0)
+        ya = np.cross(d, xa)
+        self._W = np.stack([xa, ya, d])
+        self._t = -self._W.dot(pos)
+        c = math.cos(self.camera_rotation)
+        s = math.sin(self.camera_rotation)
+        self._R2 = np.array([[c, -s], [s, c]])
+        self._focal = float(self.camera_focal) or 1.0
+        self._pkey = key
+        return self._W, self._t, self._R2, self._focal
+
+    def project_many(self, pts):
+        """(N,3) turtle 坐标 -> ((N,2) 屏幕uv, (N,) 是否在相机前方)"""
+        W, t, R2, f = self._project_matrix()
+        P = np.asarray(pts, float)
+        if P.ndim == 1:
+            P = P[None, :]
+        P = P[:, [0, 2, 1]]
+        pc = P.dot(W.T) + t
+        z = pc[:, 2]
+        if self.type == 1:
+            safe = np.where(np.abs(z) < 1e-9, 1e-9, z)
+            uv = np.stack([f * pc[:, 0] / safe, f * pc[:, 1] / safe], 1)
+            ok = z > 1e-9
+        else:
+            uv = np.stack([f * pc[:, 0], f * pc[:, 1]], 1)
+            ok = np.ones(z.shape, dtype=bool)
+        return uv.dot(R2.T), ok
+
+    def _cull(self, sce):
+        """非光栅路径的可见性剔除，返回新列表，原对象不动"""
+        if not getattr(self, 'cull', True) or not sce:
+            return sce
+        try:
+            n = len(sce)
+            counts = np.fromiter((len(it[0]) for it in sce), np.int32, n)
+            faces = np.nonzero(counts >= 3)[0]
+            lines = np.nonzero(counts == 2)[0]
+            kill = np.zeros(n, dtype=bool)
+            cam = np.asarray(self.camera_position, float)
+
+            if len(faces) and getattr(self, 'cull_backface', True) and self.type in (1, -1):
+                c = counts[faces].astype(np.int64)
+                flat = np.concatenate([np.asarray(sce[i][0], float) for i in faces])
+                starts = np.concatenate(([0], np.cumsum(c)[:-1]))
+                p0 = flat[starts]
+                p1 = flat[starts + 1]
+                p2 = flat[starts + 2]
+                nrm = np.cross(p1 - p0, p2 - p0)
+                centres = np.add.reduceat(flat, starts, axis=0) / c[:, None]
+                if self.type == 1:
+                    view = centres - cam
+                else:
+                    d = np.asarray(self.camera_direction, float)
+                    view = np.broadcast_to(d, centres.shape)
+                kill[faces[np.einsum('ij,ij->i', nrm, view) > 0]] = True
+
+            if getattr(self, 'cull_frustum', True) and self.type in (1, -1):
+                half_w = self.image_size[0] * 0.5 + self.cull_margin
+                half_h = self.image_size[1] * 0.5 + self.cull_margin
+                if len(faces):
+                    c = counts[faces].astype(np.int64)
+                    flat = np.concatenate([np.asarray(sce[i][0], float) for i in faces])
+                    starts = np.concatenate(([0], np.cumsum(c)[:-1]))
+                    uv, ok = self.project_many(flat)
+                    inside = ok & (np.abs(uv[:, 0]) <= half_w) & (np.abs(uv[:, 1]) <= half_h)
+                    vis = np.add.reduceat(inside.astype(np.int32), starts)
+                    kill[faces[vis <= 0]] = True
+                if len(lines):
+                    m = np.concatenate([np.asarray(sce[i][0], float) for i in lines])
+                    uv, ok = self.project_many(m)
+                    uv = uv.reshape(-1, 2, 2)
+                    ok = ok.reshape(-1, 2)
+                    off = ((np.abs(uv[:, :, 0]) > half_w) | (np.abs(uv[:, :, 1]) > half_h))
+                    kill[lines[np.all(off | (~ok), axis=1)]] = True
+
+            if not kill.any():
+                return sce
+            return [it for it, k in zip(sce, kill.tolist()) if not k]
+        except Exception:
+            return sce
+
+    # ---------------- 可变参数解析 ----------------
+    def _parse_draw_args(self, args, kwargs):
+        g = kwargs.get
+        sce = args[0] if len(args) > 0 else g('sce', g('scene', None))
+        ray = args[1] if len(args) > 1 else g('ray', g('ray_object', None))
+        field = args[2] if len(args) > 2 else g('field', None)
+        position = args[3] if len(args) > 3 else g('position', None)
+        return sce, ray, field, position
+
+    def _ensure_ray(self, r):
+        return r if r is not None else _NullRay()
+
+    def _enter_context(self, field, position):
+        old_field = getattr(self, 'field', None)
+        old_pos = self.camera_position
+        old_key = getattr(self, '_pkey', None)
+        if field is not None:
+            self.field = field
+        if position is not None:
+            self.camera_position = list(position)
+            self._pkey = None
+
+        def restore():
+            self.field = old_field
+            self.camera_position = old_pos
+            self._pkey = old_key
+        return restore
+
+    # ---------------- 力场快捷接口 ----------------
+    def use_field(self, field):
+        self.field = field
+        return self
+
+    def set_c(self, c):
+        """快速设置全局光速（等价 force_field.c0）"""
+        from .force import force_field
+        if self.field is None:
+            self.field = force_field(c0=c)
+        self.field.c0 = float(c)
+        return self
+
+    # ---------------- 光栅：反向光线追踪 ----------------
+    def grating(self, *args, **kwargs):
+        """[0]face [1]ray_object [2]field [3]position，后三者可省"""
+        face, ray_object, field, position = self._parse_draw_args(args, kwargs)
+        if face is None:
+            return self.image
+        restore = self._enter_context(field, position)
+        try:
+            from .raster import tracer
+            img = tracer(self).prepare(face).render(ray_object)
+            rgb = (np.clip(img, 0.0, 1.0) * 255.0).astype(np.uint8)
+            self.image = rgb[:, :, ::-1]
+            self._blit(rgb)
+        finally:
+            restore()
+        return self.image
+
+    def grating_cv2(self, *args, **kwargs):
+        """[0]face [1]ray_object [2]field [3]position，后三者可省"""
+        face, ray_object, field, position = self._parse_draw_args(args, kwargs)
+        if face is None:
+            return self.image
+        restore = self._enter_context(field, position)
+        try:
+            from .raster import tracer
+            img = tracer(self).prepare(face).render(ray_object)
+            rgb = (np.clip(img, 0.0, 1.0) * 255.0).astype(np.uint8)
+            self.image = rgb[:, :, ::-1]
+        finally:
+            restore()
+        return self.image
+
+    def _blit(self, rgb):
+        """把整帧贴回 turtle 画布中心。
+
+        turtle 的画布坐标原点就是世界原点 (0,0)，所以锚在 (0,0) 即画面正中。
+        raster 渲染时已把屏幕行号翻成 +y 朝上，与 turtle 世界坐标一致，无需再翻转。
+        """
+        try:
+            import turtle as _t
+            from PIL import Image, ImageTk
+            cv = _t.getscreen().getcanvas()
+            photo = ImageTk.PhotoImage(
+                Image.fromarray(np.ascontiguousarray(rgb, dtype=np.uint8)))
+            if self._blit_item is None:
+                self._blit_item = cv.create_image(0, 0, anchor='center',
+                                                  image=photo)
+            else:
+                cv.itemconfig(self._blit_item, image=photo)
+            cv.coords(self._blit_item, 0, 0)
+            cv.tag_raise(self._blit_item)
+            self._blit_photo = photo
+            cv.update_idletasks()
+        except Exception as e:
+            print('[turtleGL] blit skipped: %s' % e)
+

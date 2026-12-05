@@ -1,0 +1,10 @@
+include LICENSE
+include README.md
+include README_zh.md
+
+# 模型与贴图需要随包分发；视频/其他演示素材不打包
+recursive-include src/turtleGL/example *.obj
+recursive-include src/turtleGL/example *.png
+
+global-exclude *.py[cod]
+global-exclude __pycache__
