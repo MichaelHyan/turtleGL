@@ -59,7 +59,13 @@ class tracer(object):
         self.tris = None
         self.cols = None
         self.nrm = None
-        self.bg = np.array([1.0, 1.0, 1.0], np.float32)
+        bg = getattr(cam, 'bg', None)
+        if bg is None:
+            self.bg = np.array([1.0, 1.0, 1.0], np.float32)
+        elif isinstance(bg, str):
+            self.bg = hex2rgb(bg)
+        else:
+            self.bg = np.asarray(bg, np.float32).reshape(3)
         self._grid = None
         self._scene_r = 1.0
 
@@ -184,6 +190,255 @@ class tracer(object):
         idx = np.repeat(a, n) + (np.arange(tot, dtype=np.int64) - runs)
         return np.unique(tri_ids[idx])
 
+    # ---------------- 弯曲光线（零测地线）路径 ----------------
+    def _candidates_box(self, lo, hi):
+        """场景网格里与包围盒 [lo, hi] 相交的三角形下标"""
+        keys, tri_ids, res, cell = self._grid
+        ilo = np.clip(np.floor((lo - self._bmin) / cell).astype(np.int64), 0, res - 1)
+        ihi = np.clip(np.floor((hi - self._bmin) / cell).astype(np.int64), 0, res - 1)
+        X, Y, Z = np.meshgrid(np.arange(ilo[0], ihi[0] + 1),
+                              np.arange(ilo[1], ihi[1] + 1),
+                              np.arange(ilo[2], ihi[2] + 1), indexing='ij')
+        q = ((X.astype(np.int64) * res + Y) * res + Z).ravel()
+        q.sort()
+        a = np.searchsorted(keys, q, 'left')
+        b = np.searchsorted(keys, q, 'right')
+        n = b - a
+        tot = int(n.sum())
+        if tot == 0:
+            return None
+        runs = np.repeat(np.cumsum(n) - n, n)
+        idx = np.repeat(a, n) + (np.arange(tot, dtype=np.int64) - runs)
+        return np.unique(tri_ids[idx])
+
+    def _shade_hit(self, base, P, nrm, dirs, lights, rend, use_shadow, b_eps):
+        """对命中点求着色（与直线路径同一套规则；阴影射线仍走直线，作近似）"""
+        if rend == 0:
+            return base.copy()
+        if rend == 2:
+            return (nrm * 0.5 + 0.5).astype(np.float32)
+        shade = np.full(len(base), self.ambient, np.float32)
+        for kind, lv, lb in lights:
+            if kind == 'sun':
+                L = np.broadcast_to(-lv, dirs.shape)
+                dist = np.full(len(base), self._scene_r * 2.0, np.float32)
+            else:
+                dv = lv[None, :] - P
+                dist = np.linalg.norm(dv, axis=1)
+                L = dv / np.maximum(dist[:, None], 1e-9)
+            ndl = np.einsum('ij,ij->i', nrm, L)
+            if ndl.max() <= 0:
+                continue
+            ndl = np.clip(ndl, 0, None)
+            if use_shadow:
+                sh_org = P + nrm * (b_eps * 3.0) + L * b_eps
+                t_sh = ray_tri(sh_org, L, self.tris)
+                t_near = b_eps * 8.0
+                t_far = (dist - 3.0 * b_eps)[:, None]
+                occ = np.any((t_sh > t_near) & (t_sh < t_far), axis=1)
+                ndl = np.where(occ, 0.0, ndl)
+            atten = lb / (1.0 + 0.01 * dist ** 2) if kind == 'point' else lb
+            shade += ndl * atten
+        return base * shade[:, None]
+
+    def _relativistic_tint(self, rgb, P, dirs, field):
+        """多普勒 / 引力频移的亮度与色相修正"""
+        g = self._gain(P, dirs, field)
+        gv = np.clip(g, 0.35, 2.8)
+        if getattr(field, 'intensity_shift', True):
+            rgb = rgb * gv[:, None]
+        sh = np.clip(np.log2(np.maximum(g, 1e-3)), -0.8, 0.8)
+        r_mul = np.clip(1.0 - 0.30 * sh, 0.55, 1.40)
+        b_mul = np.clip(1.0 + 0.30 * sh, 0.55, 1.40)
+        rgb = rgb * np.stack([r_mul, np.ones_like(sh), b_mul],
+                             axis=1).astype(np.float32)
+        over = np.maximum(rgb - 0.8, 0.0)
+        return rgb - over + over / (1.0 + over)     # 膝点压缩，只压过亮部分
+
+    def _sky_rgb(self, dirs):
+        sky = getattr(self.cam, 'sky', None)
+        if sky is None:
+            return np.broadcast_to(self.bg, dirs.shape).astype(np.float32)
+        return np.asarray(sky(dirs), np.float32).reshape(-1, 3)
+
+    def _render_lensed(self, ray_object=None):
+        """广义弯曲光线渲染。
+
+        与直线路径的区别只有一处：光线不再是直线，而是按
+        force_field.bend_accel() 积分出来的曲线——黑洞看测地线，
+        折射率场看程函方程，两者可以同时存在。
+
+        终止条件（类比光线追踪的反弹次数上限）：
+          * 命中场景三角面   → 着色后结束
+          * 落入不可观测区域 → 判黑（视界 / 吸收体，物理上收不到信息）
+          * 逃逸出场         → 采样 camera.sky 背景
+          * 步数用尽         → 交给 camera.lens_exhaust 决定按黑还是按天空
+        """
+        cam = self.cam
+        field = getattr(cam, 'field', None)
+        W, H = cam.image_size
+        img = np.empty((H, W, 3), np.float32)
+        img[:] = self.bg
+
+        lights = self._collect_lights(ray_object)
+        rend = int(getattr(cam, 'rend', 0))
+        use_shadow = self.shadow and rend == 1
+        b_eps = max(1e-2, self._scene_r * 4e-3)
+
+        # 积分参数
+        step_scale = float(getattr(cam, 'bend_step', 0.05))
+        max_steps = int(getattr(cam, 'bend_steps', 700))
+        exhaust = str(getattr(cam, 'lens_exhaust', 'black')).lower()
+        h_min = self._scene_r * 2e-3
+        h_max = self._scene_r * 0.10
+
+        # 逃逸半径：优先用场的全局设置
+        esc_r = getattr(field, 'lens_escape', None)
+        if esc_r is None:
+            esc_r = self._scene_r * 16.0
+        esc_r = float(esc_r)
+
+        has_scene = self.tris is not None and len(self.tris) > 0
+        if has_scene:
+            sb_lo = self._bmin - b_eps * 4.0
+            sb_hi = self._bmax + b_eps * 4.0
+
+        # 后端坐标 (x,z,y) ⇄ turtle 坐标 (x,y,z)：这个交换是自己的逆
+        T2B = np.array([0, 2, 1])
+
+        ts = max(1, self.tile)
+        nx = (W + ts - 1) // ts
+        ny = (H + ts - 1) // ts
+        total = nx * ny
+        done = 0
+        n_hit = n_dark = n_sky = n_exh = 0
+
+        for y0 in range(0, H, ts):
+            for x0 in range(0, W, ts):
+                x1 = min(x0 + ts, W)
+                y1 = min(y0 + ts, H)
+                dirs = self._dirs(x0, x1, y0, y1)
+                if getattr(field, 'aberration', False):
+                    dirs = self._aberrate(dirs, field)
+
+                N = len(dirs)
+                col = np.zeros((N, 3), np.float32)
+                P = np.broadcast_to(self.cam_pos, dirs.shape).astype(np.float64).copy()
+                V = dirs.astype(np.float64).copy()
+                act = np.arange(N)
+
+                for _ in range(max_steps):
+                    if act.size == 0:
+                        break
+
+                    # 自适应步长：到最近场中心越近、走得越细
+                    try:
+                        hint = field.step_hint(P[:, T2B])
+                    except Exception:
+                        hint = np.linalg.norm(P, axis=1)
+                    h = np.clip(step_scale * np.asarray(hint, float), h_min, h_max)
+
+                    # ---- RK4：一次求出所有场贡献的弯曲 ----
+                    # 折射项依赖速度，所以中间步的速度也必须一起推进
+                    def acc(PP, VV):
+                        return np.asarray(
+                            field.bend_accel(PP[:, T2B], VV[:, T2B]), float)[:, T2B]
+
+                    k1r = V
+                    k1v = acc(P, V)
+                    k2r = V + 0.5 * h[:, None] * k1v
+                    k2v = acc(P + 0.5 * h[:, None] * k1r, k2r)
+                    k3r = V + 0.5 * h[:, None] * k2v
+                    k3v = acc(P + 0.5 * h[:, None] * k2r, k3r)
+                    k4r = V + h[:, None] * k3v
+                    k4v = acc(P + h[:, None] * k3r, k4r)
+
+                    Pn = P + (h / 6.0)[:, None] * (k1r + 2 * k2r + 2 * k3r + k4r)
+                    Vn = V + (h / 6.0)[:, None] * (k1v + 2 * k2v + 2 * k3v + k4v)
+
+                    fin = np.zeros(act.size, bool)
+
+                    # ---- 线段 × 三角面（逐光线 AABB 粗筛）----
+                    if has_scene:
+                        lo_s = np.minimum(P, Pn)
+                        hi_s = np.maximum(P, Pn)
+                        near = (np.all(hi_s >= sb_lo, axis=1) &
+                                np.all(lo_s <= sb_hi, axis=1))
+                        if near.any():
+                            jn = np.nonzero(near)[0]
+                            cand = self._candidates_box(lo_s[jn].min(0),
+                                                        hi_s[jn].max(0))
+                            if cand is not None and len(cand):
+                                seg = Pn[jn] - P[jn]
+                                t = ray_tri(P[jn], seg, self.tris[cand])
+                                tmin = t.min(1)
+                                ok = (tmin > 1e-9) & (tmin < 1.0 - 1e-9)
+                                if ok.any():
+                                    k = np.nonzero(ok)[0]
+                                    j = jn[k]
+                                    tid = cand[t[k].argmin(1)]
+                                    Phit = P[j] + tmin[k][:, None] * seg[k]
+                                    nrm = self.nrm[tid]
+                                    flip = np.einsum('ij,ij->i', nrm, -V[j]) < 0
+                                    nrm = np.where(flip[:, None], -nrm, nrm)
+                                    rgb = self._shade_hit(self.cols[tid], Phit, nrm,
+                                                          V[j], lights, rend,
+                                                          use_shadow, b_eps)
+                                    if getattr(field, 'relativity', False):
+                                        # _gain 内部把速度从 backend 换到 turtle，
+                                        # 所以这里和直线路径一样传 backend 坐标
+                                        rgb = self._relativistic_tint(
+                                            rgb, Phit, V[j], field)
+                                    col[act[j]] = rgb
+                                    fin[j] = True
+                                    n_hit += len(j)
+
+                    # ---- 不可观测：视界 / 吸收体 ----
+                    if getattr(field, 'absorb_black', True):
+                        try:
+                            dark = field.captured(Pn[:, T2B])
+                        except Exception:
+                            dark = np.zeros(act.size, bool)
+                        dark = np.asarray(dark, bool) & (~fin)
+                        if dark.any():
+                            col[act[dark]] = 0.0
+                            fin |= dark
+                            n_dark += int(dark.sum())
+
+                    # ---- 逃逸 ----
+                    rn = np.linalg.norm(Pn, axis=1)
+                    esc = (~fin) & (rn > esc_r)
+                    if esc.any():
+                        j = np.nonzero(esc)[0]
+                        col[act[j]] = self._sky_rgb(Vn[j])
+                        fin |= esc
+                        n_sky += len(j)
+
+                    keep = ~fin
+                    if not keep.any():
+                        break
+                    act = act[keep]
+                    P, V = Pn[keep], Vn[keep]
+
+                # ---- 步数用尽：相当于「反弹次数上限」用完 ----
+                if act.size:
+                    if exhaust == 'sky':
+                        col[act] = self._sky_rgb(V)
+                    else:
+                        col[act] = 0.0          # 默认：信息不足，按不可观测处理
+                    n_exh += int(act.size)
+
+                rgb = np.clip(col, 0.0, 1.0)
+                if self.gamma != 1.0:
+                    rgb = np.power(rgb, 1.0 / self.gamma)
+                img[y0:y1, x0:x1] = rgb.reshape(y1 - y0, x1 - x0, 3)
+                done += 1
+                cam.bar(done, total)
+
+        cam.lens_stats = dict(hit=n_hit, dark=n_dark, sky=n_sky, exhausted=n_exh,
+                              max_steps=max_steps, exhaust=exhaust)
+        return img
+
     # ---------------- 主渲染 ----------------
     def render(self, ray_object=None):
         cam = self.cam
@@ -195,6 +450,9 @@ class tracer(object):
 
         field = getattr(cam, 'field', None)
         has_field = field is not None and getattr(field, 'enabled', False)
+        if (has_field and getattr(field, 'bend_geometry', False)
+                and getattr(field, 'has_lens', None) and field.has_lens()):
+            return self._render_lensed(ray_object)
         lights = self._collect_lights(ray_object)
         rend = int(getattr(cam, 'rend', 0))
         use_shadow = self.shadow and rend == 1
@@ -266,19 +524,7 @@ class tracer(object):
                         rgb = base * shade[:, None]
 
                     if has_field and getattr(field, 'relativity', False):
-                        g = self._gain(P, dirs, field)
-                        # 亮度与色相解耦：亮度只吃一次 g，再统一 Reinhard 压回可见范围
-                        gv = np.clip(g, 0.35, 2.8)
-                        if getattr(field, 'intensity_shift', True):
-                            rgb = rgb * gv[:, None]
-                        # 色相：g>1 前向蓝移偏冷，g<1 红移偏暖；系数有界，不会把通道打满
-                        sh = np.clip(np.log2(np.maximum(g, 1e-3)), -0.8, 0.8)
-                        r_mul = np.clip(1.0 - 0.30 * sh, 0.55, 1.40)
-                        b_mul = np.clip(1.0 + 0.30 * sh, 0.55, 1.40)
-                        rgb = rgb * np.stack(
-                            [r_mul, np.ones_like(sh), b_mul], axis=1).astype(np.float32)
-                        over = np.maximum(rgb - 0.8, 0.0)
-                        rgb = rgb - over + over / (1.0 + over)   # 膝点压缩：只压过亮部分，不动正常亮度
+                        rgb = self._relativistic_tint(rgb, P, dirs, field)
 
                     rgb = np.clip(rgb, 0.0, 1.0)
                     if self.gamma != 1.0:

@@ -40,6 +40,12 @@ class camera():
         self.tile = 24
         self.ambient = 0.06
         self.gamma = 1.0
+        self.bg = None             # 背景色（光栅路径使用，#RRGGBB 或 RGB）
+        self.sky = None            # 天空采样函数 f(dirs)->rgb，用于弯曲光线逃逸
+        self.bend_step = 0.05      # 弯曲积分步长（按到黑洞距离的比例）
+        self.bend_steps = 700      # 弯曲积分最大步数
+        self.lens_exhaust = 'black'  # 步数用尽时：'black' 不可观测 / 'sky' 当逃逸
+        self.lens_stats = {}         # 上次弯曲渲染的统计（诊断用）
         self._blit_item = None
         self._blit_photo = None
         self._pkey = None
